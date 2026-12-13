@@ -1,0 +1,7 @@
+graphify-out/graph.json merge=graphify
+
+*.pdf binary
+*.docx binary
+*.png binary
+*.ico binary
+*.wasm binary

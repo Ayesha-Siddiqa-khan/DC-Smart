@@ -1,7 +1,7 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../../core/app_info.dart';
 import '../../../core/theme.dart';
 import '../../../providers.dart';
 import '../../bills/presentation/history_page.dart';
@@ -35,6 +35,10 @@ class AppShell extends ConsumerStatefulWidget {
 
 class _AppShellState extends ConsumerState<AppShell> {
   int _index = 0;
+
+  /// Pages visited before the current one, for the system back button.
+  final _history = <int>[];
+  final _scaffold = GlobalKey<ScaffoldState>();
 
   static final List<_Destination> _destinations = [
     _Destination(
@@ -108,30 +112,117 @@ class _AppShellState extends ConsumerState<AppShell> {
   }
 
   void _select(int index) {
-    setState(() => _index = index);
+    if (index == _index) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() {
+      _history
+        ..remove(_index)
+        ..add(_index);
+      _index = index;
+    });
+  }
+
+  void _back() {
+    final scaffold = _scaffold.currentState;
+    if (scaffold != null && scaffold.isDrawerOpen) {
+      scaffold.closeDrawer();
+      return;
+    }
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() => _index = _history.removeLast());
+  }
+
+  void _showDeveloper() {
+    showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        insetPadding: const EdgeInsets.all(16),
+        scrollable: true,
+        title: const Text('About the Developer'),
+        content: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Muhammad AbuBakar Siddique',
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            const Text('Web & Mobile App Developer'),
+            const SizedBox(height: 16),
+            const Text(
+              "Hi! I'm a Web & Mobile App Developer helping businesses ship fast, reliable products.",
+            ),
+            const SizedBox(height: 16),
+            const Text(
+              'I can help you build:\n'
+              '• Custom websites\n'
+              '• Android & iOS apps\n'
+              '• AI-powered tools and dashboards',
+            ),
+            const SizedBox(height: 16),
+            Text(
+              'Need help? Reach out:',
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
+            const SelectableText(
+              'Email: abubakarkhanlakhwera@gmail.com\n'
+              'Phone: 0306-6987888',
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final width = MediaQuery.sizeOf(context).width;
     final wide = width >= 900;
+    final platform = Theme.of(context).platform;
+    final mobile =
+        !kIsWeb &&
+        (platform == TargetPlatform.android || platform == TargetPlatform.iOS);
     final destination = _destinations[_index];
     final themeMode = ref.watch(themeModeProvider);
 
+    return PopScope(
+      canPop: _history.isEmpty,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _back();
+      },
+      child: _page(width, wide, mobile, destination, themeMode),
+    );
+  }
+
+  Widget _page(
+    double width,
+    bool wide,
+    bool mobile,
+    _Destination destination,
+    ThemeMode themeMode,
+  ) {
     return Scaffold(
+      key: _scaffold,
       appBar: AppBar(
         title: Row(
           children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(8),
-              child: Image.asset(
-                'assets/DC Smart Municipal Billing Icon.png',
-                width: 34,
-                height: 34,
-                fit: BoxFit.cover,
+            if (!mobile || width >= 380) ...[
+              ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: Image.asset(
+                  'assets/DC Smart Municipal Billing Icon.png',
+                  width: 34,
+                  height: 34,
+                  fit: BoxFit.cover,
+                ),
               ),
-            ),
-            const SizedBox(width: 10),
+              const SizedBox(width: 10),
+            ],
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -155,6 +246,12 @@ class _AppShellState extends ConsumerState<AppShell> {
           ],
         ),
         actions: [
+          if (mobile)
+            IconButton(
+              tooltip: 'About the Developer',
+              icon: const Icon(Icons.visibility_outlined),
+              onPressed: _showDeveloper,
+            ),
           IconButton(
             tooltip: themeMode == ThemeMode.dark
                 ? 'Use light theme'
@@ -177,7 +274,7 @@ class _AppShellState extends ConsumerState<AppShell> {
           IconButton(
             tooltip: 'Settings and backup',
             icon: const Icon(Icons.settings_outlined),
-            onPressed: () => setState(() => _index = _destinations.length - 1),
+            onPressed: () => _select(_destinations.length - 1),
           ),
           const SizedBox(width: 4),
         ],
@@ -242,9 +339,19 @@ class _AppShellState extends ConsumerState<AppShell> {
   }
 
   Widget _body() {
+    final document = ref.watch(activeGazetteProvider);
     return IndexedStack(
       index: _index,
-      children: [for (final item in _destinations) item.builder()],
+      children: [
+        for (final item in _destinations)
+          if (item == _destinations.last)
+            item.builder()
+          else
+            KeyedSubtree(
+              key: ValueKey((document, item)),
+              child: item.builder(),
+            ),
+      ],
     );
   }
 
@@ -285,14 +392,18 @@ class _AppShellState extends ConsumerState<AppShell> {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 4),
-                  Text(
-                    '$kSeedDistrict · $kSeedTehsil · $kSeedFinancialYear',
-                    style: const TextStyle(
-                      color: Color(0xFFD7E8DD),
-                      fontSize: 12,
+                  if (ref.read(ratesProvider).activeDocument
+                      case final document?) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      '${document.district} · ${document.tehsil} · '
+                      '${document.financialYear}',
+                      style: const TextStyle(
+                        color: Color(0xFFD7E8DD),
+                        fontSize: 12,
+                      ),
                     ),
-                  ),
+                  ],
                 ],
               ),
             ),

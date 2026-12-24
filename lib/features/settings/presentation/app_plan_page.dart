@@ -20,13 +20,12 @@ class AppPlanPage extends ConsumerWidget {
         Text('DC Smart — plan and help', style: theme.textTheme.headlineSmall),
         const SizedBox(height: 4),
         Text(
-          'Property valuation and billing support for Municipal Committee Chishtian.',
+          'Property valuation and billing for the active Gazette.',
           style: theme.textTheme.bodyMedium,
         ),
         const SizedBox(height: 20),
         _section(theme, 'What this app does', [
-          'Locates the exact published DC rate in the 2026-27 Urban Gazette for '
-              'Bahawalnagar (Chishtian), and keeps the original page available offline.',
+          'In Settings, import your Gazette PDF, approve it and choose your default town. Reset restores that town.',
           'Calculates land value = quantity × published rate in the row\'s own unit. '
               'An optional fee uses the percentage and rule reference you supply.',
           'Stores every saved or exported calculation as an immutable worksheet with '

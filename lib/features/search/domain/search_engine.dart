@@ -88,19 +88,22 @@ class SearchEngine {
     'mouza': 'circle',
   };
 
-  static String normalise(String value) {
-    var text = value.toLowerCase();
-    text = text.replaceAll('\u2013', '-').replaceAll('\u2014', '-');
-    text = text.replaceAll(RegExp(r'[^a-z0-9/\-;,.]+'), ' ');
-    text = text.replaceAll(RegExp(r'\s+'), ' ').trim();
-    for (final entry in _aliases.entries) {
-      text = text.replaceAll(RegExp('\\b${entry.key}\\b'), entry.value);
-    }
-    return text;
-  }
+  static final _dashes = RegExp('[\u2013\u2014]');
+  static final _punctuation = RegExp(r'[^a-z0-9/\-;,.]+');
+  static final _spaces = RegExp(r'\s+');
+  static final _aliasPattern = RegExp('\\b(?:${_aliases.keys.join('|')})\\b');
+  static final _symbols = RegExp(r'[^a-z0-9]');
+  static final _digit = RegExp(r'\d');
 
-  static String compact(String value) =>
-      value.replaceAll(RegExp(r'[^a-z0-9]'), '');
+  static String normalise(String value) => value
+      .toLowerCase()
+      .replaceAll(_dashes, '-')
+      .replaceAll(_punctuation, ' ')
+      .replaceAll(_spaces, ' ')
+      .trim()
+      .replaceAllMapped(_aliasPattern, (match) => _aliases[match[0]]!);
+
+  static String compact(String value) => value.replaceAll(_symbols, '');
 
   static ParsedQuery parseQuery(String raw) {
     // The labelled fee phrase is a structured filter, including the old chip wording.
@@ -184,41 +187,130 @@ class SearchEngine {
   }
 
   // Match whole words in the property description, independent of town names.
+  // The patterns cover the other spellings the Gazette prints for a keyword.
   static final _terms = {
-    for (final term in [
-      'Abadi',
-      'Agricultural',
-      'Both sides',
-      'Canal',
-      'Chowk',
-      'Civil Hospital',
-      'Colony',
-      'Constructed',
-      'Garden',
-      'House',
-      'Housing',
-      'Land',
-      'Link Road',
-      'Main Road',
-      'Mandi',
-      'Market',
-      'MC Limit',
-      'Municipal Limit',
-      'Plot',
-      'Railway',
-      'Road',
-      'Scheme',
-      'Shop',
-      'Vacant',
-    ])
-      term: RegExp(
-        r'\b' +
-            term +
-            (term == 'Shop' || term == 'House' || term == 'Plot' ? 's?' : '') +
-            r'\b',
-        caseSensitive: false,
-      ),
+    for (final MapEntry(key: term, value: pattern) in const {
+      'Abadi': 'Abadi',
+      'Agricultural': 'Agricultur(?:al|e)',
+      'Both sides': r'both\s+sides?|dono\s+itraf',
+      'Canal': 'Canal',
+      'Chowk': 'Chowk',
+      'Civil Hospital': 'Civil Hospital',
+      'Colony': 'Colony',
+      'Constructed':
+          r'construc\s?ted|constracted|constrsuted|constrated|construction',
+      'Garden': 'Garden',
+      'House': 'Houses?',
+      'Housing': 'Housing',
+      'Land': 'Land',
+      'Link Road': 'Link Road',
+      'Main Road': 'Main Road',
+      'Mandi': 'Mandi',
+      'Market': 'Market',
+      'MC Limit': 'MC Limit',
+      'Municipal Limit': r'Municipal\s+(?:Committee\s+)?Limit',
+      'Plot': 'Plots?|Polt',
+      'Railway': 'Railway',
+      'Road': 'Road',
+      'Scheme': 'Scheme',
+      'Shop': 'Shops?',
+      'Vacant': 'Vacant|Vacnat',
+    }.entries)
+      // "eme" is left over where the Gazette wraps "Scheme" onto the next word.
+      term: RegExp('\\b(?:eme)?(?:$pattern)\\b', caseSensitive: false),
   };
+
+  // Extra words a row answers to when typed, on top of what is printed.
+  static final _spellings = {
+    'both sides dono itraf': RegExp(r'\b(?:both sides?|dono itraf)\b'),
+    'constructed': RegExp('construc ted|constracted|constrsuted|constrated'),
+    'vacant': RegExp('vacnat'),
+    'plot': RegExp(r'\bpolt\b'),
+    'fordwah fw': RegExp(r'\bf\.w\.'),
+  };
+
+  // Text work is done once per row, so that typing stays responsive.
+  final _indexed = <RateRecord, _Indexed>{};
+  final _normals = <String, String>{};
+  final _circleLabels = <String, String>{};
+  final _close = <String, Set<String>>{};
+
+  late final _vocabulary = {for (final row in _rows) ..._index(row).words};
+
+  /// Indexes every row up front, so the first letter typed is not delayed.
+  void prepare() => _vocabulary;
+
+  String _normal(String value) =>
+      _normals.putIfAbsent(value, () => normalise(value));
+
+  String _circle(String value) =>
+      _circleLabels.putIfAbsent(value, () => circleLabel(value));
+
+  _Indexed _index(RateRecord row) => _indexed.putIfAbsent(row, () {
+    final haystack = [
+      row.searchText,
+      for (final MapEntry(:key, :value) in _spellings.entries)
+        if (value.hasMatch(row.searchText)) key,
+    ].join(' ');
+    final spaced = haystack.replaceAll(_symbols, ' ');
+    return _Indexed(
+      haystack: haystack,
+      glued: compact(haystack),
+      spaced: ' $spaced',
+      area: normalise('${row.revenueCircle} ${row.propertyArea}'),
+      words: {
+        for (final word in spaced.split(' '))
+          if (word.length > 2 && !word.contains(_digit)) word,
+      },
+    );
+  });
+
+  bool _contains(_Indexed entry, String token) {
+    // One or two letters only count at the start of a word.
+    if (token.length < 3 && !token.contains(_digit)) {
+      return entry.spaced.contains(' $token');
+    }
+    return entry.haystack.contains(token) ||
+        entry.glued.contains(compact(token));
+  }
+
+  /// Words accepted in place of [token] when no row contains it as typed.
+  Set<String> _closeWords(String token) => _close.putIfAbsent(token, () {
+    if (token.length < 4 || token.contains(_digit)) return const {};
+    if (_rows.any((row) => _contains(_index(row), token))) return const {};
+    final allowed = token.length < 7 ? 1 : 2;
+    return {
+      for (final word in _vocabulary)
+        if (word[0] == token[0] && _prefixDistance(token, word) <= allowed)
+          word,
+    };
+  });
+
+  /// Edits, including swapped letters, that turn [typed] into a start of
+  /// [word].
+  static int _prefixDistance(String typed, String word) {
+    final width = math.min(word.length, typed.length + 2);
+    var before = List<int>.filled(width + 1, 0);
+    var previous = List<int>.generate(width + 1, (index) => index);
+    for (var i = 1; i <= typed.length; i++) {
+      final current = List<int>.filled(width + 1, i);
+      for (var j = 1; j <= width; j++) {
+        final cost = typed[i - 1] == word[j - 1] ? 0 : 1;
+        var best = math.min(previous[j] + 1, current[j - 1] + 1);
+        best = math.min(best, previous[j - 1] + cost);
+        if (i > 1 &&
+            j > 1 &&
+            typed[i - 1] == word[j - 2] &&
+            typed[i - 2] == word[j - 1]) {
+          best = math.min(best, before[j - 2] + 1);
+        }
+        current[j] = best;
+      }
+      before = previous;
+      previous = current;
+    }
+    return previous.reduce(math.min);
+  }
 
   late final keywords = _availableTerms(false);
   late final conversionKeywords = _availableTerms(true);
@@ -233,8 +325,16 @@ class SearchEngine {
   }
 
   static final _circleNumber = RegExp(r'\bNo\s*\.\s*(?=\d)');
-  static String circleLabel(String value) =>
-      value.replaceAll(_circleNumber, 'No. ');
+  static final _circleSlash = RegExp(r'(\d)\s*/\s*(?=[A-Za-z])');
+  static final _circleCanal = RegExp(r'\b(?:Gijiani|Gajyani|Gajiani)\b');
+
+  /// One name per revenue circle, however the Gazette spelt it on that row.
+  static String circleLabel(String value) => value
+      .replaceAll(_circleNumber, 'No. ')
+      .replaceAllMapped(_circleSlash, (match) => '${match[1]} ')
+      .replaceAll(_circleCanal, 'Gijyani')
+      .replaceAll(RegExp(r'\bMurad\b'), 'Muraad')
+      .replaceAll('F.W.', 'Fordwah');
 
   bool _matchesFilters(
     RateRecord row,
@@ -243,7 +343,7 @@ class SearchEngine {
   }) {
     if (spec.town != null && !ignoreTown && row.town != spec.town) return false;
     if (spec.circle != null &&
-        circleLabel(row.revenueCircle) != circleLabel(spec.circle!)) {
+        _circle(row.revenueCircle) != _circle(spec.circle!)) {
       return false;
     }
     if (spec.classification != null &&
@@ -276,11 +376,10 @@ class SearchEngine {
     }
 
     if (query.tokens.isEmpty) return true;
-    final haystack = row.searchText;
-    final glued = compact(haystack);
+    final entry = _index(row);
     for (final token in query.tokens) {
-      if (haystack.contains(token)) continue;
-      if (glued.contains(compact(token))) continue;
+      if (_contains(entry, token)) continue;
+      if (entry.words.any(_closeWords(token).contains)) continue;
       return false;
     }
     return true;
@@ -290,11 +389,11 @@ class SearchEngine {
     var score = 0.0;
     if (query.serial != null && row.serial == query.serial) score += 1000;
     if (query.tokens.isEmpty) return score - row.propertyArea.length / 1000;
-    final area = normalise('${row.revenueCircle} ${row.propertyArea}');
+    final area = _index(row).area;
     for (final token in query.tokens) {
       if (area.startsWith(token)) {
         score += 3;
-      } else if (RegExp('(^|\\s)${RegExp.escape(token)}').hasMatch(area)) {
+      } else if (area.contains(' $token')) {
         score += 4;
       } else if (area.contains(token)) {
         score += 2;
@@ -328,8 +427,12 @@ class SearchEngine {
 
     switch (spec.sort) {
       case SortMode.relevance:
+        final scores = Map<RateRecord, double>.identity();
+        for (final row in matches) {
+          scores[row] = _score(row, query);
+        }
         matches.sort((a, b) {
-          final byScore = _score(b, query).compareTo(_score(a, query));
+          final byScore = scores[b]!.compareTo(scores[a]!);
           if (byScore != 0) return byScore;
           return a.serial.compareTo(b.serial);
         });
@@ -374,7 +477,7 @@ class SearchEngine {
     for (final row in _rows) {
       if (!_matchesQuery(row, query)) continue;
       if (!_matchesFilters(row, spec)) continue;
-      final circle = circleLabel(row.revenueCircle);
+      final circle = _circle(row.revenueCircle);
       circles.add(circle);
       classifications.add(row.classification);
       locations.add(row.location);
@@ -417,7 +520,7 @@ class SearchEngine {
     void add(String value) {
       final trimmed = value.trim();
       if (trimmed.isEmpty) return;
-      final normal = normalise(trimmed);
+      final normal = _normal(trimmed);
       if (normal.length < 2) return;
       if (normal == prefix) return;
       if (!normal.contains(prefix.split(' ').first)) return;
@@ -434,8 +537,8 @@ class SearchEngine {
 
     final ranked = candidates.keys.toList()
       ..sort((a, b) {
-        final na = normalise(a);
-        final nb = normalise(b);
+        final na = _normal(a);
+        final nb = _normal(b);
         final pa = na.startsWith(prefix) ? 0 : 1;
         final pb = nb.startsWith(prefix) ? 0 : 1;
         if (pa != pb) return pa.compareTo(pb);
@@ -478,6 +581,22 @@ class SearchEngine {
   /// Distinct rupees per unit, for the "incomparable units" warning.
   Set<Unit> unitsIn(List<RateRecord> rows) =>
       rows.map((row) => row.unit).toSet();
+}
+
+class _Indexed {
+  const _Indexed({
+    required this.haystack,
+    required this.glued,
+    required this.spaced,
+    required this.area,
+    required this.words,
+  });
+
+  final String haystack;
+  final String glued;
+  final String spaced;
+  final String area;
+  final Set<String> words;
 }
 
 /// Highlights literal tokens for display without ever rendering markup.

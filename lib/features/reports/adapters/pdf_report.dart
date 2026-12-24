@@ -1,6 +1,8 @@
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
+import '../../../core/formatters.dart';
+import '../../gazette/domain/models.dart';
 import '../domain/report_model.dart';
 
 /// Genuine selectable-text A4 PDF. Every visible string is 12 pt or larger,
@@ -131,6 +133,147 @@ class PdfReportRenderer {
           );
           return content;
         },
+      ),
+    );
+
+    return document.save();
+  }
+
+  // Landscape A4. The fixed columns are wide enough to stay on one line; the
+  // property description takes the rest and may wrap.
+  static const Map<int, pw.TableColumnWidth> _rateColumns = {
+    0: pw.FixedColumnWidth(92),
+    1: pw.FlexColumnWidth(),
+    2: pw.FixedColumnWidth(188),
+    3: pw.FixedColumnWidth(172),
+  };
+
+  Future<List<int>> renderRates(
+    List<RateRecord> rates, {
+    required String date,
+    required String source,
+    List<String> filters = const [],
+  }) async {
+    final document = pw.Document(
+      theme: pw.ThemeData.withFont(
+        base: pw.Font.helvetica(),
+        bold: pw.Font.helveticaBold(),
+      ),
+      title: 'DC Smart rate list',
+      author: 'DC Smart',
+      creator: 'DC Smart',
+    );
+    final plain = pw.TextStyle(fontSize: _minFont, color: _ink);
+    final bold = plain.copyWith(fontWeight: pw.FontWeight.bold);
+
+    pw.Widget text(String value, [pw.TextStyle? style]) =>
+        pw.Text(_ascii(value), style: style ?? plain);
+
+    pw.Widget cell(
+      List<pw.Widget> lines, {
+      pw.CrossAxisAlignment align = pw.CrossAxisAlignment.start,
+    }) => pw.Padding(
+      padding: const pw.EdgeInsets.symmetric(horizontal: 8, vertical: 9),
+      child: pw.Column(crossAxisAlignment: align, children: lines),
+    );
+
+    pw.Widget row(RateRecord rate) => pw.Table(
+      border: pw.TableBorder.all(color: _line, width: 0.5),
+      columnWidths: _rateColumns,
+      children: [
+        pw.TableRow(
+          children: [
+            cell([text('${rate.serial} (p ${rate.pageNo})')]),
+            cell([
+              text(Formatters.propertyArea(rate.propertyArea), bold),
+              pw.SizedBox(height: 4),
+              text('${rate.town}, ${rate.revenueCircle}'),
+              if (rate.squareNo.isNotEmpty)
+                text('Square ${rate.squareDisplay}'),
+              if (rate.killaNo.isNotEmpty) text('Killa ${rate.killaDisplay}'),
+              if (rate.khasraNo.isNotEmpty)
+                text('Khasra ${rate.khasraDisplay}'),
+              if (rate.conversionTag) text('Conversion fee'),
+              if (rate.structureRateRaw.trim().isNotEmpty) ...[
+                pw.SizedBox(height: 4),
+                text(
+                  'Structure rate (not included): Rs ${rate.structureRateRaw}',
+                ),
+              ],
+            ]),
+            cell([
+              text(
+                [
+                  rate.classification,
+                  rate.location,
+                ].where((value) => value.isNotEmpty).join(', '),
+              ),
+            ]),
+            cell([
+              text('Rs ${rate.dcRateRaw} per ${rate.unit.label}', bold),
+            ], align: pw.CrossAxisAlignment.end),
+          ],
+        ),
+      ],
+    );
+
+    document.addPage(
+      pw.MultiPage(
+        pageFormat: PdfPageFormat.a4.landscape,
+        margin: const pw.EdgeInsets.all(12 * PdfPageFormat.mm),
+        // Every page holds at least one row, so this is never reached.
+        maxPages: rates.length + 1,
+        header: (context) => pw.Column(
+          crossAxisAlignment: pw.CrossAxisAlignment.start,
+          children: [
+            pw.Text(
+              'DC Smart rate list - ${rates.length} '
+              '${rates.length == 1 ? 'rate' : 'rates'}',
+              style: bold.copyWith(fontSize: 16, color: _green),
+            ),
+            pw.SizedBox(height: 4),
+            text(date),
+            if (context.pageNumber == 1) ...[
+              if (source.isNotEmpty) text(source),
+              if (filters.isNotEmpty) ...[
+                pw.SizedBox(height: 4),
+                text(filters.join('  |  ')),
+              ],
+            ],
+            pw.SizedBox(height: 10),
+            pw.Table(
+              border: pw.TableBorder.all(color: _line, width: 0.5),
+              columnWidths: _rateColumns,
+              children: [
+                pw.TableRow(
+                  decoration: pw.BoxDecoration(
+                    color: PdfColor.fromInt(0xFFEAF2EC),
+                  ),
+                  children: [
+                    _heading('SR'),
+                    _heading('Property'),
+                    _heading('Type'),
+                    _heading('DC rate'),
+                  ],
+                ),
+              ],
+            ),
+          ],
+        ),
+        footer: (context) => pw.Row(
+          mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+          children: [
+            pw.Text(
+              'Estimate only. Verify the source page before official use.',
+              style: plain,
+            ),
+            pw.Text(
+              'Page ${context.pageNumber} of ${context.pagesCount}',
+              style: plain,
+            ),
+          ],
+        ),
+        build: (context) => [for (final rate in rates) row(rate)],
       ),
     );
 

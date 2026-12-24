@@ -49,6 +49,14 @@ class GazetteTableParser {
     'Main Market',
   ];
 
+  // A circle cell is a chak number with one canal name, or a named place. It
+  // must not take the first word of the property description that follows.
+  static final RegExp _circlePattern = RegExp(
+    r'^(?:Chak\s*No\s*\.?\s*\d+(?:\s*/\s*|\s+)(?:(?:[A-Za-z]\.){2,}|[A-Za-z]+)'
+    r'|(?:Mouza|Qasba)\s+[A-Za-z]+|[A-Za-z]+\s+Sharif\b|Sodha\b)',
+    caseSensitive: false,
+  );
+
   static const List<String> _footerNoise = [
     'Approved',
     'The Punjab Gazette',
@@ -64,7 +72,13 @@ class GazetteTableParser {
     final warnings = <String>[];
     var year = '';
     var tehsil = '';
-    const district = 'Bahawalnagar';
+    final towns = <String>{};
+    final district =
+        RegExp(
+          r'\bDistrict\s+Collector\s*[:,]?\s*([A-Za-z][A-Za-z .-]*?)(?=\s*(?:\r?\n|$))',
+          caseSensitive: false,
+        ).firstMatch(pages.take(3).join('\n'))?.group(1)?.trim() ??
+        'Unspecified';
 
     for (var pageIdx = 0; pageIdx < pages.length; pageIdx++) {
       final pageNo = pageIdx + 1;
@@ -94,6 +108,12 @@ class GazetteTableParser {
       if (nameOfTownIdx >= 0) {
         final revenueIdx = lines.indexOf('Revenue', nameOfTownIdx);
         if (revenueIdx >= 0) {
+          for (var j = nameOfTownIdx + 1; j + 1 < revenueIdx; j++) {
+            if (_serialLine.hasMatch(lines[j]) &&
+                !_serialLine.hasMatch(lines[j + 1])) {
+              towns.add(lines[j + 1]);
+            }
+          }
           i = revenueIdx + 1;
         }
       }
@@ -155,7 +175,7 @@ class GazetteTableParser {
         }
 
         final bodyLines = lines.sublist(i + 1, rateIndex);
-        final parsed = _parseBody(bodyLines);
+        final parsed = _parseBody(bodyLines, towns);
         if (tehsil.isEmpty && parsed.tehsil.isNotEmpty) {
           tehsil = parsed.tehsil;
         }
@@ -208,7 +228,7 @@ class GazetteTableParser {
     );
   }
 
-  _BodyFields _parseBody(List<String> lines) {
+  _BodyFields _parseBody(List<String> lines, Set<String> towns) {
     if (lines.isEmpty) {
       return const _BodyFields(
         tehsil: '',
@@ -223,33 +243,41 @@ class GazetteTableParser {
     final joined = lines.join(' ').replaceAll(RegExp(r'\s+'), ' ').trim();
     var working = joined;
 
-    var location = '';
-    for (final candidate in _knownLocations) {
-      final idx = working.toLowerCase().lastIndexOf(candidate.toLowerCase());
-      if (idx >= 0) {
-        location = candidate;
-        working = working.substring(0, idx).trim();
-        break;
+    // The classification and location columns come last, so the rightmost
+    // match wins over the same words inside the property description.
+    String takeLast(List<String> candidates) {
+      var found = '';
+      var start = -1;
+      var end = -1;
+      final lower = working.toLowerCase();
+      for (final candidate in candidates) {
+        final index = lower.lastIndexOf(candidate.toLowerCase());
+        if (index < 0) continue;
+        final stop = index + candidate.length;
+        if (stop > end || (stop == end && index < start)) {
+          found = candidate;
+          start = index;
+          end = stop;
+        }
       }
+      if (start >= 0) working = working.substring(0, start).trim();
+      return found;
     }
 
-    var classification = '';
-    for (final candidate in _knownClassifications) {
-      final idx = working.toLowerCase().lastIndexOf(candidate.toLowerCase());
-      if (idx >= 0) {
-        classification = candidate;
-        working = working.substring(0, idx).trim();
-        break;
-      }
-    }
+    final location = takeLast(_knownLocations);
+    final classification = takeLast(_knownClassifications);
 
     // Extract tehsil as the first token when known prefixes follow.
     var tehsil = lines.first;
     var remainder = lines.length > 1 ? lines.sublist(1).join(' ') : '';
-    final townMatch = RegExp(
-      r'((?:Municipal Committee|Tehsil Council|Town Committee)\s+[A-Za-z]+)',
-      caseSensitive: false,
-    ).firstMatch(working);
+    final listed = towns.where((name) => working.contains(' $name ')).toList()
+      ..sort((a, b) => b.length.compareTo(a.length));
+    final townMatch = listed.isNotEmpty
+        ? RegExp('(${RegExp.escape(listed.first)})').firstMatch(working)
+        : RegExp(
+            r'((?:Municipal Committee|Tehsil Council|Town Committee|Municipal Corporation|Metropolitan Corporation|District Council|Town Council|Cantonment Board)\s+[A-Za-z]+)',
+            caseSensitive: false,
+          ).firstMatch(working);
     var town = '';
     var circle = '';
     var area = working;
@@ -258,13 +286,10 @@ class GazetteTableParser {
       tehsil = working.substring(0, townMatch.start).trim();
       town = townMatch.group(1)!.trim();
       final afterTown = working.substring(townMatch.end).trim();
-      final chakMatch = RegExp(
-        r'^(Chak\s*No\s*\.?\s*[^\s]+\s+[^\s]+)',
-        caseSensitive: false,
-      ).firstMatch(afterTown);
-      if (chakMatch != null) {
-        circle = chakMatch.group(1)!.trim();
-        area = afterTown.substring(chakMatch.end).trim();
+      final circleMatch = _circlePattern.firstMatch(afterTown);
+      if (circleMatch != null) {
+        circle = circleMatch.group(0)!.trim();
+        area = afterTown.substring(circleMatch.end).trim();
       } else {
         area = afterTown.isEmpty ? remainder : afterTown;
       }

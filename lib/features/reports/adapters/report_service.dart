@@ -6,6 +6,8 @@ import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/errors.dart';
+import '../../../core/formatters.dart';
+import '../../gazette/domain/models.dart';
 import '../domain/report_model.dart';
 import 'docx_report.dart';
 import 'pdf_report.dart';
@@ -37,6 +39,29 @@ class ReportService {
     return ReportArtifact(
       bytes: bytes,
       filename: '${model.suggestedBaseName()}.pdf',
+      mimeType: 'application/pdf',
+    );
+  }
+
+  /// A plain list of published rates, with no calculation attached.
+  Future<ReportArtifact> rates(
+    List<RateRecord> rates, {
+    required String source,
+    List<String> filters = const [],
+  }) async {
+    final now = DateTime.now();
+    final bytes = await _pdf.renderRates(
+      rates,
+      date: Formatters.stamp(now),
+      source: source,
+      filters: filters,
+    );
+    final name = rates.length == 1
+        ? 'SR-${rates.single.serial}'
+        : 'rates-${Formatters.fileDateTime(now)}';
+    return ReportArtifact(
+      bytes: bytes,
+      filename: 'DC-Smart-$name.pdf',
       mimeType: 'application/pdf',
     );
   }
@@ -102,6 +127,7 @@ class ReportService {
         ],
         text: text,
         subject: 'DC Smart valuation worksheet',
+        fileNameOverrides: [artifact.filename],
       );
     } catch (error) {
       throw AppFailure(

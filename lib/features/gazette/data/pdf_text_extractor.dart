@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
 
@@ -64,14 +65,25 @@ class PdfTextExtractor {
 
       final rawSlice = bytes.sublist(dataStart, dataEnd);
       final headerStart = (startMarker - 220).clamp(0, startMarker);
-      final dictHeader = latin.substring(headerStart, startMarker);
+      final header = latin.substring(headerStart, startMarker);
+      final dictHeader = header.substring(
+        header.lastIndexOf('<<').clamp(0, header.length),
+      );
+      if (dictHeader.contains('/Image')) {
+        cursor = endMarker + 9;
+        continue;
+      }
       final isFlate = dictHeader.contains('/FlateDecode');
 
       String? decoded;
       if (isFlate) {
         try {
           decoded = latin1.decode(
-            const ZLibDecoder().decodeBytes(rawSlice),
+            const ZLibDecoder().decodeBytes(
+              dictHeader.contains('/ASCII85Decode')
+                  ? _ascii85(rawSlice)
+                  : rawSlice,
+            ),
             allowInvalid: true,
           );
         } catch (_) {
@@ -114,6 +126,44 @@ class PdfTextExtractor {
       pages: pages,
       hasReadableText: hasReadableText,
     );
+  }
+
+  // Gazette PDFs commonly wrap Flate streams in ASCII85.
+  List<int> _ascii85(List<int> input) {
+    final bytes = BytesBuilder(copy: false);
+    var value = 0;
+    var count = 0;
+    void emit(int length) {
+      if (value > 0xffffffff) {
+        throw const FormatException('Invalid ASCII85 group');
+      }
+      for (var i = 0; i < length; i++) {
+        bytes.addByte((value >>> (24 - i * 8)) & 255);
+      }
+      value = count = 0;
+    }
+
+    for (final code in input) {
+      if (code == 126) break;
+      if (code <= 32) continue;
+      if (code == 122 && count == 0) {
+        emit(4);
+        continue;
+      }
+      if (code < 33 || code > 117) {
+        throw const FormatException('Invalid ASCII85 digit');
+      }
+      value = value * 85 + code - 33;
+      if (++count == 5) emit(4);
+    }
+    if (count == 1) throw const FormatException('Incomplete ASCII85 group');
+    if (count > 1) {
+      for (var i = count; i < 5; i++) {
+        value = value * 85 + 84;
+      }
+      emit(count - 1);
+    }
+    return bytes.takeBytes();
   }
 
   String _extractTextBlocks(String content) {
@@ -179,7 +229,7 @@ class PdfTextExtractor {
           i++;
         }
         if (lit.isNotEmpty) {
-          if (out.isNotEmpty) out.write(' ');
+          if (out.isNotEmpty) out.writeln();
           out.write(lit.toString());
         }
       } else {

@@ -2,11 +2,14 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:dc_smart/data/database.dart';
+import 'package:dc_smart/data/repositories.dart';
 import 'package:dc_smart/data/seed.dart';
 import 'package:dc_smart/data/vault_store_io.dart';
+import 'package:dc_smart/data/vault_store_web.dart' show WebVaultStore;
 import 'package:dc_smart/features/gazette/data/gazette_import_service.dart';
 import 'package:dc_smart/features/gazette/data/gazette_table_parser.dart';
 import 'package:dc_smart/features/gazette/data/pdf_text_extractor.dart';
+import 'package:dc_smart/features/search/domain/search_engine.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
@@ -33,6 +36,61 @@ void main() {
   tearDownAll(() async {
     await db.close();
     if (work.existsSync()) work.deleteSync(recursive: true);
+  });
+
+  test('direct PDF import reads the supplied Gazette and its towns', () async {
+    final file = File(
+      'assets/gazette/Urban_Bahawalnagar_Chishtian_2026-27.pdf',
+    );
+    final preview = await service.previewStructuredPdf(
+      bytes: file.readAsBytesSync(),
+      filename: 'local.pdf',
+    );
+    expect(preview.district, 'Bahawalnagar');
+    expect(preview.rowCount, 2334);
+    expect(
+      preview.valid,
+      isTrue,
+      reason: preview.issues.take(3).map((i) => i.message).join(', '),
+    );
+    expect(preview.rawRates.map((row) => row['town']).toSet(), hasLength(3));
+    expect(preview.rawRates[315]['page_no'], 38);
+
+    // Every column the filters use must match the reference extraction.
+    final reference =
+        (jsonDecode(File('assets/gazette/seed.json').readAsStringSync())
+                as Map)['rates']
+            as List;
+    final expected = {for (final r in reference) (r as Map)['serial']: r};
+    final wrong = <String>[];
+    for (final row in preview.rawRates) {
+      final want = expected[row['serial']]!;
+      for (final key in const [
+        'town',
+        'revenue_circle',
+        'classification',
+        'location',
+        'unit',
+        'dc_rate_raw',
+      ]) {
+        var got = '${row[key]}';
+        var wanted = '${want[key]}';
+        if (key == 'revenue_circle') {
+          got = SearchEngine.circleLabel(got);
+          wanted = SearchEngine.circleLabel(wanted);
+        }
+        if (got != wanted) wrong.add('SR ${row['serial']} $key: $got');
+      }
+    }
+    expect(wrong, isEmpty);
+  });
+
+  test('browser PDF vault survives creating a new store', () async {
+    final bytes = latin1.encode('%PDF-1.4 sample');
+    final hash = sha256Hex(bytes);
+    await WebVaultStore(db).savePdf(hash, bytes);
+    expect(await WebVaultStore(db).readPdf(hash), bytes);
+    expect((await WebVaultStore(db).listPdfs())['$hash.pdf'], bytes);
   });
 
   test('T25: rejects non-PDF files and deduplicates the bundled PDF', () async {
@@ -152,6 +210,86 @@ void main() {
       // Duplicate publish is safely ignored.
       final second = await service.publishStructuredPreview(preview);
       expect(second.duplicate, isTrue);
+    },
+  );
+
+  test(
+    'a downloaded PDF can be activated and retains its own town after seeding',
+    () async {
+      final original = RateRepository(db);
+      await original.load();
+      final seedId = original.activeDocument!.id;
+      await original.saveDefaultTown('Town Committee Dahranwala');
+      const lines = [
+        'DISTRICT COLLECTOR, Rahim Yar Khan',
+        '2027-28',
+        'NAME OF TOWN',
+        '1',
+        'Municipal Committee Khan Pur',
+        '2',
+        'Tehsil Council Khan Pur',
+        'Revenue',
+        '1',
+        'Khan Pur',
+        'Municipal Committee Khan Pur',
+        'Market',
+        'Commercial',
+        'Main Road',
+        '500,000',
+        'Marla',
+        '1,997',
+        '2',
+        'Khan Pur',
+        'Tehsil Council Khan Pur',
+        'Colony',
+        'Residential',
+        'Link Road',
+        '100,000',
+        'Marla',
+        '1,997',
+      ];
+      final bytes = latin1.encode(
+        '%PDF-1.4\n1 0 obj<< /Type /Page >>endobj\nstream\n${lines.map((line) => 'BT ($line) Tj ET').join('\n')}\nendstream\n%%EOF',
+      );
+      const name = 'local.pdf';
+      final text = await service.registerTextOnlyPdf(
+        bytes: bytes,
+        filename: name,
+      );
+      await expectLater(
+        original.load(documentId: text.documentId),
+        throwsArgumentError,
+      );
+      final preview = await service.previewStructuredPdf(
+        bytes: bytes,
+        filename: name,
+      );
+      expect(preview.district, 'Rahim Yar Khan');
+      final result = await service.publishStructuredPreview(
+        preview,
+        pdfBytes: bytes,
+      );
+      expect(result.rowsInserted, 2);
+      expect(await service.vaultStore.readPdf(preview.sha256), bytes);
+      await original.load(documentId: result.documentId);
+      expect(original.defaultTown, isNull);
+      expect(original.towns, [
+        'Municipal Committee Khan Pur',
+        'Tehsil Council Khan Pur',
+      ]);
+      await original.saveDefaultTown('Tehsil Council Khan Pur');
+      await SeedService(
+        db,
+        assets: DirectoryAssetSource(Directory.current),
+        vaultDirectory: vault,
+      ).seedIfNeeded();
+      final restarted = RateRepository(db);
+      await restarted.load();
+      expect(restarted.activeDocument!.id, result.documentId);
+      expect(restarted.defaultTown, 'Tehsil Council Khan Pur');
+      await restarted.load(documentId: seedId);
+      expect(restarted.defaultTown, 'Town Committee Dahranwala');
+      await restarted.saveDefaultTown(null);
     },
   );
 

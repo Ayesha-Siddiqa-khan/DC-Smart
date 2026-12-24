@@ -394,7 +394,7 @@ class GazetteImportService {
         ),
       );
     }
-    if (sha.length != 64) {
+    if (!RegExp(r'^[0-9a-fA-F]{64}$').hasMatch(sha)) {
       issues.add(
         ImportIssueItem(
           severity: 'error',
@@ -541,6 +541,7 @@ class GazetteImportService {
   Future<PublishedGazetteResult> publishStructuredPreview(
     StructuredImportPreview preview, {
     bool setActive = false,
+    Uint8List? pdfBytes,
   }) async {
     if (!preview.valid) {
       throw StateError(
@@ -551,7 +552,19 @@ class GazetteImportService {
     final existing = await (_db.select(
       _db.gazetteDocuments,
     )..where((table) => table.sha256.equals(preview.sha256))).getSingleOrNull();
-    if (existing != null) {
+    if (pdfBytes != null) {
+      if (!extractor.isValidPdfBytes(pdfBytes) ||
+          sha256Hex(pdfBytes) != preview.sha256) {
+        throw const FormatException(
+          'The PDF does not match the reviewed document.',
+        );
+      }
+      await vaultStore.savePdf(preview.sha256, pdfBytes);
+    }
+    if (existing != null && existing.state != 'text_only') {
+      if (setActive && existing.state == 'approved') {
+        await _setActive(existing.id);
+      }
       return PublishedGazetteResult(
         documentId: existing.id,
         rowsInserted: 0,
@@ -561,36 +574,37 @@ class GazetteImportService {
       );
     }
 
-    final documentId = 'gaz-${preview.sha256.substring(0, 12)}';
+    final documentId = existing?.id ?? 'gaz-${preview.sha256.substring(0, 12)}';
     final now = DateTime.now().toUtc().toIso8601String();
 
     await _db.transaction(() async {
-      await _db
-          .into(_db.gazetteDocuments)
-          .insert(
-            GazetteDocumentsCompanion.insert(
-              id: documentId,
-              sha256: preview.sha256,
-              filename: preview.filename,
-              district: preview.district,
-              tehsil: preview.tehsil,
-              financialYear: preview.financialYear,
-              printedDate: Value(
-                preview.rawDocument['printed_date'] as String?,
-              ),
-              effectiveDate: Value(
-                preview.rawDocument['effective_date'] as String?,
-              ),
-              pageCount: preview.pageCount,
-              byteLength:
-                  (preview.rawDocument['byte_length'] as num?)?.toInt() ?? 0,
-              state: 'approved',
-              importedAtUtc: now,
-              approvedAtUtc: Value(now),
-              parserVersion:
-                  '${preview.rawDocument['parser_version'] ?? 'dcsmart-structured/1.0'}',
-            ),
-          );
+      if (existing != null) {
+        await (_db.delete(
+          _db.pages,
+        )..where((p) => p.documentId.equals(documentId))).go();
+      }
+      final document = GazetteDocumentsCompanion.insert(
+        id: documentId,
+        sha256: preview.sha256,
+        filename: preview.filename,
+        district: preview.district,
+        tehsil: preview.tehsil,
+        financialYear: preview.financialYear,
+        printedDate: Value(preview.rawDocument['printed_date'] as String?),
+        effectiveDate: Value(preview.rawDocument['effective_date'] as String?),
+        pageCount: preview.pageCount,
+        byteLength: (preview.rawDocument['byte_length'] as num?)?.toInt() ?? 0,
+        state: 'approved',
+        importedAtUtc: now,
+        approvedAtUtc: Value(now),
+        parserVersion:
+            '${preview.rawDocument['parser_version'] ?? 'dcsmart-structured/1.0'}',
+      );
+      if (existing == null) {
+        await _db.into(_db.gazetteDocuments).insert(document);
+      } else {
+        await _db.update(_db.gazetteDocuments).replace(document);
+      }
 
       if (preview.rawPages.isNotEmpty) {
         await _db.batch((batch) {
@@ -627,16 +641,7 @@ class GazetteImportService {
             );
       }
 
-      if (setActive) {
-        await _db
-            .into(_db.settings)
-            .insertOnConflictUpdate(
-              SettingsCompanion.insert(
-                key: 'active_document_id',
-                valueJson: jsonEncode(documentId),
-              ),
-            );
-      }
+      if (setActive) await _setActive(documentId);
     });
 
     return PublishedGazetteResult(
@@ -646,6 +651,17 @@ class GazetteImportService {
       issuesRecorded: preview.issues.length,
       duplicate: false,
     );
+  }
+
+  Future<void> _setActive(String id) async {
+    await _db
+        .into(_db.settings)
+        .insertOnConflictUpdate(
+          SettingsCompanion.insert(
+            key: 'active_document_id',
+            valueJson: jsonEncode(id),
+          ),
+        );
   }
 
   RatesCompanion _rateCompanion(String documentId, Map<String, Object?> row) {

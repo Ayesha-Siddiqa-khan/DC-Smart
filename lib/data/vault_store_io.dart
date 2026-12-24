@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 
+import 'database.dart';
 import 'vault_store.dart';
 
 class IoVaultStore implements VaultStore {
@@ -39,5 +40,5 @@ class IoVaultStore implements VaultStore {
   }
 }
 
-VaultStore createVaultStoreImpl(String supportPath) =>
+VaultStore createVaultStoreImpl(String supportPath, AppDatabase? database) =>
     IoVaultStore(Directory(p.join(supportPath, 'vault')));

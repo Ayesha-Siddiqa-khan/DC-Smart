@@ -6,6 +6,7 @@ import '../../../core/theme.dart';
 import '../../../providers.dart';
 import '../../gazette/domain/models.dart';
 import '../../rate_detail/presentation/rate_detail_dialog.dart';
+import '../../reports/presentation/share_rates.dart';
 import '../../search/domain/search_engine.dart';
 
 class BadgeChip extends StatelessWidget {
@@ -205,6 +206,12 @@ class RateCard extends ConsumerWidget {
                     ),
                     icon: const Icon(Icons.calculate_outlined, size: 18),
                     label: const Text('Calculate'),
+                  ),
+                  IconButton(
+                    tooltip: 'Share PDF on WhatsApp',
+                    icon: const Icon(Icons.share, size: 20),
+                    color: Brand.green,
+                    onPressed: () => shareRatesPdf(context, ref, [rate]),
                   ),
                   if (showSource)
                     IconButton(

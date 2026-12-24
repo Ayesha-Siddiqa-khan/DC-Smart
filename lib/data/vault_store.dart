@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+import 'database.dart';
 import 'vault_store_io.dart'
     if (dart.library.js_interop) 'vault_store_web.dart'
     as impl;
@@ -10,5 +11,5 @@ abstract class VaultStore {
   Future<Map<String, Uint8List>> listPdfs();
 }
 
-VaultStore createVaultStore(String supportPath) =>
-    impl.createVaultStoreImpl(supportPath);
+VaultStore createVaultStore(String supportPath, {AppDatabase? database}) =>
+    impl.createVaultStoreImpl(supportPath, database);

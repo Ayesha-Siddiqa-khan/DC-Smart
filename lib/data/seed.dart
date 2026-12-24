@@ -78,6 +78,7 @@ class SeedReport {
   final bool inserted;
 }
 
+/// Test fixture only: the app ships without any Gazette.
 /// Idempotent seed: verifies the bundled manifest against the bundled PDF,
 /// validates every count, then loads pages and rates in one transaction.
 class SeedService {
@@ -225,14 +226,7 @@ class SeedService {
         batch.insertAll(_db.rates, rateRows);
       });
 
-      await _db
-          .into(_db.settings)
-          .insertOnConflictUpdate(
-            SettingsCompanion.insert(
-              key: 'active_document_id',
-              valueJson: jsonEncode(documentId),
-            ),
-          );
+      await _ensureActive(documentId);
     });
 
     final vault = seed_env.vaultStoreFromArg(vaultDirectory);
@@ -272,11 +266,12 @@ class SeedService {
   Future<void> _ensureActive(String documentId) async {
     await _db
         .into(_db.settings)
-        .insertOnConflictUpdate(
+        .insert(
           SettingsCompanion.insert(
             key: 'active_document_id',
             valueJson: jsonEncode(documentId),
           ),
+          mode: InsertMode.insertOrIgnore,
         );
   }
 }

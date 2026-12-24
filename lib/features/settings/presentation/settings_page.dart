@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
@@ -258,7 +259,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       }
       preview = reviewed;
     }
-    await _reviewAndPublish(service, preview);
+    await _reviewAndPublish(service, preview, pdfBytes: bytes);
   });
 
   Future<void> _importStructured() => _run(() async {
@@ -286,8 +287,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
 
   Future<void> _reviewAndPublish(
     GazetteImportService service,
-    StructuredImportPreview preview,
-  ) async {
+    StructuredImportPreview preview, {
+    Uint8List? pdfBytes,
+  }) async {
     if (!mounted) return;
     final issuesPreview = preview.issues
         .take(8)
@@ -305,7 +307,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       return;
     }
     final approved = await _confirm(
-      'Approve Gazette import?',
+      'Approve and use this Gazette?',
       '${preview.district} · ${preview.tehsil} · ${preview.financialYear}\n'
           '${preview.rowCount} rows · ${preview.pageCount} pages · '
           '${preview.warningCount} warning(s)\n'
@@ -317,7 +319,13 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       setState(() => _status = 'Gazette import cancelled before publishing.');
       return;
     }
-    final published = await service.publishStructuredPreview(preview);
+    final published = await service.publishStructuredPreview(
+      preview,
+      pdfBytes: pdfBytes,
+    );
+    if (!mounted) return;
+    await _activate(published.documentId);
+    if (!mounted) return;
     setState(
       () => _status = published.duplicate
           ? 'This Gazette version is already present (${published.documentId}).'
@@ -326,12 +334,96 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     );
   }
 
+  Future<void> _activate(String id) async {
+    final app = ref.read(bootstrapProvider);
+    await app.rates.load(documentId: id);
+    await app.pageText.load(id);
+    if (!mounted) return;
+    ref.invalidate(rateSearchControllerProvider);
+    ref.read(activeGazetteProvider.notifier).state = id;
+  }
+
+  Future<void> _clearData() => _run(() async {
+    var includeBills = false;
+    final proceed = await showDialog<bool>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, update) => AlertDialog(
+          scrollable: true,
+          title: const Text('Clear data?'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                'This removes all Gazettes and their rates, saved rates, '
+                'recent items, past searches and default towns. It cannot be undone, so '
+                'create a backup first if you may need them again.',
+              ),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Also delete billing history'),
+                value: includeBills,
+                onChanged: (value) => update(() => includeBills = value!),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: const Text('Delete data'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (proceed != true || !mounted) return;
+    final app = ref.read(bootstrapProvider);
+    await app.rates.clearData(includeBills: includeBills);
+    await app.pageText.load('');
+    if (!mounted) return;
+    ref.invalidate(rateSearchControllerProvider);
+    ref.invalidate(favouritesProvider);
+    ref.invalidate(recentKeysProvider);
+    ref.invalidate(historyProvider);
+    ref.invalidate(searchHistoryProvider);
+    ref.read(activeGazetteProvider.notifier).state = null;
+    setState(
+      () => _status =
+          'Data cleared. Use "Import Gazette PDF" to add your new file.',
+    );
+  });
+
+  Future<void> _downloadPdf() => _run(() async {
+    final app = ref.read(bootstrapProvider);
+    final doc = app.rates.activeDocument!;
+    final bytes = await app.vaultStore.readPdf(doc.sha256);
+    if (bytes == null) {
+      await _alert(
+        'PDF unavailable',
+        'Import the original Gazette PDF to save a copy.',
+      );
+      return;
+    }
+    await FilePicker.platform.saveFile(
+      dialogTitle: 'Save active Gazette PDF',
+      fileName: 'Gazette-${doc.sha256.substring(0, 12)}.pdf',
+      bytes: bytes,
+      type: FileType.custom,
+      allowedExtensions: const ['pdf'],
+    );
+  });
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final mode = ref.watch(themeModeProvider);
     final bootstrap = ref.watch(bootstrapProvider);
-    final active = bootstrap.rates.activeDocument;
+    final rates = bootstrap.rates;
+    final active = rates.activeDocument;
     final lastBackup = ref.watch(lastBackupProvider).valueOrNull;
 
     return ListView(
@@ -377,6 +469,60 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           theme,
           title: 'Active Gazette',
           children: [
+            const Text(
+              'Download your local valuation Gazette, then use Import Gazette PDF. Review the rates before activating it.',
+            ),
+            const SizedBox(height: 12),
+            if (active != null) ...[
+              DropdownButtonFormField<String>(
+                key: ValueKey(active.id),
+                isExpanded: true,
+                initialValue: active.id,
+                decoration: const InputDecoration(labelText: 'Rate Gazette'),
+                items: [
+                  for (final entry in rates.gazettes.entries)
+                    DropdownMenuItem(
+                      value: entry.key,
+                      child: Text(entry.value, overflow: TextOverflow.ellipsis),
+                    ),
+                ],
+                onChanged: _busy
+                    ? null
+                    : (id) {
+                        if (id != null && id != active.id) {
+                          _run(() => _activate(id));
+                        }
+                      },
+              ),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String>(
+                key: ValueKey((active.id, rates.defaultTown)),
+                isExpanded: true,
+                initialValue: rates.defaultTown ?? '',
+                decoration: const InputDecoration(labelText: 'Default town'),
+                items: [
+                  const DropdownMenuItem(value: '', child: Text('All towns')),
+                  for (final town in rates.towns)
+                    DropdownMenuItem(
+                      value: town,
+                      child: Text(town, overflow: TextOverflow.ellipsis),
+                    ),
+                ],
+                onChanged: _busy
+                    ? null
+                    : (town) => _run(() async {
+                        await rates.saveDefaultTown(town == '' ? null : town);
+                        if (mounted) {
+                          ref.invalidate(rateSearchControllerProvider);
+                        }
+                      }),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'Saved for this Gazette. Search rates and Conversion fee use this town on startup and Reset.',
+              ),
+              const SizedBox(height: 12),
+            ],
             if (active == null)
               const Text('No Gazette version is active.')
             else ...[
@@ -403,8 +549,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             const SizedBox(height: 8),
             Text(
               '${Formatters.count(bootstrap.rates.all.length)} rate rows · '
-              '${Formatters.count(bootstrap.seedPages)} pages · '
-              'seed ${bootstrap.seedInserted ? 'loaded this launch' : 'already present'}',
+              '${Formatters.count(active?.pageCount ?? 0)} pages',
               style: theme.textTheme.bodySmall,
             ),
             const SizedBox(height: 12),
@@ -412,15 +557,20 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               spacing: 10,
               runSpacing: 10,
               children: [
+                FilledButton.icon(
+                  onPressed: _busy ? null : _importStructuredPdf,
+                  icon: const Icon(Icons.table_view_outlined, size: 18),
+                  label: const Text('Import Gazette PDF'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: _busy || active == null ? null : _downloadPdf,
+                  icon: const Icon(Icons.download_outlined, size: 18),
+                  label: const Text('Save PDF copy'),
+                ),
                 OutlinedButton.icon(
                   onPressed: _busy ? null : _uploadPdf,
                   icon: const Icon(Icons.upload_file_outlined, size: 18),
                   label: const Text('Upload PDF (text only)'),
-                ),
-                OutlinedButton.icon(
-                  onPressed: _busy ? null : _importStructuredPdf,
-                  icon: const Icon(Icons.table_view_outlined, size: 18),
-                  label: const Text('Import Gazette PDF'),
                 ),
                 OutlinedButton.icon(
                   onPressed: _busy ? null : _importStructured,
@@ -502,6 +652,25 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                     ),
                   ),
               ],
+            ),
+          ],
+        ),
+        _card(
+          theme,
+          title: 'Clear data',
+          children: [
+            const Text(
+              'Remove the current data so you can start again with a new '
+              'Gazette PDF.',
+            ),
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              onPressed: _busy ? null : _clearData,
+              style: OutlinedButton.styleFrom(
+                foregroundColor: theme.colorScheme.error,
+              ),
+              icon: const Icon(Icons.delete_forever_outlined, size: 18),
+              label: const Text('Clear data'),
             ),
             if (_status != null) ...[
               const SizedBox(height: 10),

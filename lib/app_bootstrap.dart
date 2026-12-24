@@ -2,7 +2,6 @@ import 'core/errors.dart';
 import 'data/database.dart';
 import 'data/platform_backup.dart';
 import 'data/repositories.dart';
-import 'data/seed.dart';
 import 'data/vault_store.dart';
 
 /// Everything the widget tree needs at launch, created once and injected with a
@@ -16,9 +15,6 @@ class Bootstrap {
     required this.saved,
     required this.recents,
     required this.pageText,
-    required this.seedRows,
-    required this.seedPages,
-    required this.seedInserted,
     required this.restoreNotice,
     String? supportPath,
     dynamic supportDirectory,
@@ -29,6 +25,7 @@ class Bootstrap {
            ? vaultDirectory
            : createVaultStore(
                supportPath ?? (supportDirectory as dynamic).path as String,
+               database: database,
              );
 
   final AppDatabase database;
@@ -39,9 +36,6 @@ class Bootstrap {
   final PageTextRepository pageText;
   final String supportPath;
   final VaultStore vaultStore;
-  final int seedRows;
-  final int seedPages;
-  final bool seedInserted;
   final String? restoreNotice;
 
   String? get activeDocumentId => rates.activeDocument?.id;
@@ -59,13 +53,7 @@ Future<Bootstrap> bootstrapApp() async {
   final database = openAppDatabase(supportPath);
   await database.integrityCheck();
 
-  final vault = createVaultStore(supportPath);
-  final seed = await SeedService(
-    database,
-    assets: FlutterAssetSource(),
-    vaultDirectory: vault,
-  ).seedIfNeeded();
-
+  final vault = createVaultStore(supportPath, database: database);
   final rates = RateRepository(database);
   await rates.load();
 
@@ -87,9 +75,6 @@ Future<Bootstrap> bootstrapApp() async {
     pageText: pageText,
     supportPath: supportPath,
     vaultDirectory: vault,
-    seedRows: seed.rows,
-    seedPages: seed.pages,
-    seedInserted: seed.inserted,
     restoreNotice: restoreNotice,
   );
 }

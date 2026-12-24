@@ -1,5 +1,6 @@
+import 'dart:typed_data';
+
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:pdf/pdf.dart';
 import 'package:printing/printing.dart';
@@ -29,8 +30,7 @@ Future<void> showPageViewer(
   );
 }
 
-/// Shows the exact original page (single-page PDF extracted from the bundled
-/// Gazette) and the extracted text for that page. Nothing is re-drawn.
+/// Show the active document's original page and its associated text.
 class SourcePageDialog extends ConsumerStatefulWidget {
   const SourcePageDialog({
     super.key,
@@ -55,23 +55,23 @@ class _SourcePageDialogState extends ConsumerState<SourcePageDialog>
     initialIndex: widget.initialTab.clamp(0, 1),
   );
   late int _pageNo = widget.pageNo;
-  late Future<Uint8List> _pageBytes = _load(_pageNo);
+  late Future<Uint8List> _pageBytes = _load();
 
-  int get _pageCount =>
-      ref.read(ratesProvider).activeDocument?.pageCount ?? 253;
+  int get _pageCount => ref.read(ratesProvider).activeDocument?.pageCount ?? 1;
 
-  Future<Uint8List> _load(int pageNo) async {
-    final data = await rootBundle.load(
-      'assets/gazette/pages/page_${pageNo.toString().padLeft(3, '0')}.pdf',
-    );
-    return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+  Future<Uint8List> _load() async {
+    final app = ref.read(bootstrapProvider);
+    final doc = app.rates.activeDocument!;
+    final bytes = await app.vaultStore.readPdf(doc.sha256);
+    if (bytes == null) throw StateError('Original PDF unavailable');
+    return bytes;
   }
 
   void _goTo(int pageNo) {
     final clamped = pageNo.clamp(1, _pageCount);
     setState(() {
       _pageNo = clamped;
-      _pageBytes = _load(clamped);
+      _pageBytes = _load();
     });
   }
 
@@ -164,7 +164,7 @@ class _SourcePageDialogState extends ConsumerState<SourcePageDialog>
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
               child: Text(
                 'If the page preview cannot render on this device, use the extracted '
-                'text tab. The bundled PDF remains the authoritative source.',
+                'text tab. The original PDF remains the authoritative source.',
                 style: theme.textTheme.bodySmall,
               ),
             ),
@@ -181,13 +181,15 @@ class _SourcePageDialogState extends ConsumerState<SourcePageDialog>
         if (snapshot.hasError) {
           return _message(
             theme,
-            'This page could not be loaded from the bundled PDF.',
+            'This page could not be loaded from the active PDF.',
           );
         }
         if (!snapshot.hasData) {
           return const Center(child: CircularProgressIndicator());
         }
         return PdfPreview(
+          key: ValueKey(_pageNo),
+          pages: [_pageNo - 1],
           build: (_) async => snapshot.data!,
           canChangePageFormat: false,
           canChangeOrientation: false,

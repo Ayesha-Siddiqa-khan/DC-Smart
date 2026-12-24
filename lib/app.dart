@@ -54,7 +54,7 @@ class StartupFailureApp extends StatelessWidget {
                   const SizedBox(height: 12),
                   Text(
                     'No data was changed. Check that the application folder is writable '
-                    'and that the bundled Gazette assets are intact, then start again.',
+                    'and that the app files are intact, then start again.',
                     style: theme.textTheme.bodySmall,
                   ),
                 ],

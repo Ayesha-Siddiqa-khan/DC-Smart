@@ -1,11 +1,11 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
 import 'app_bootstrap.dart';
-import 'core/app_info.dart';
 import 'data/repositories.dart';
 import 'features/gazette/domain/models.dart';
 import 'features/search/domain/search_engine.dart';
@@ -15,6 +15,9 @@ final bootstrapProvider = Provider<Bootstrap>(
       throw UnimplementedError('Bootstrap must be provided before runApp.'),
 );
 
+final activeGazetteProvider = StateProvider(
+  (ref) => ref.watch(bootstrapProvider).activeDocumentId,
+);
 final ratesProvider = Provider((ref) => ref.watch(bootstrapProvider).rates);
 final billingProvider = Provider((ref) => ref.watch(bootstrapProvider).billing);
 final savedRatesProvider = Provider(
@@ -72,8 +75,11 @@ class SearchViewState {
     this.loading = false,
     this.error,
     this.clearedUnit,
+    this.widened = false,
   });
 
+  /// The typed text matched nothing within the filters, so [rows] ignore them.
+  final bool widened;
   final SearchSpec spec;
   final List<RateRecord> rows;
   final int total;
@@ -92,7 +98,7 @@ class RateSearchController extends StateNotifier<SearchViewState> {
   RateSearchController(this._repository, {SearchSpec? initial})
     : super(
         SearchViewState(
-          spec: initial ?? const SearchSpec(town: kTownMunicipal),
+          spec: initial ?? SearchSpec(town: _repository.defaultTown),
           rows: const [],
           total: 0,
           facets: FacetBundle.empty,
@@ -107,8 +113,12 @@ class RateSearchController extends StateNotifier<SearchViewState> {
   int _generation = 0;
   SearchSpec? _pending;
   bool _wasConversion = false;
+  bool _typed = false;
 
   SearchEngine get _engine => _repository.engine;
+
+  SearchSpec _unfiltered(SearchSpec spec) =>
+      spec.clearFilters().copyWith(conversionOnly: spec.isConversion);
 
   void _run() {
     final generation = ++_generation;
@@ -132,14 +142,27 @@ class RateSearchController extends StateNotifier<SearchViewState> {
         }
       }
       _wasConversion = spec.isConversion;
+      var widened = false;
+      if (_typed && page.total == 0 && spec.text.trim().isNotEmpty) {
+        final anywhere = engine.search(
+          _unfiltered(spec),
+          offset: 0,
+          limit: kPageSize,
+        );
+        if (anywhere.total > 0) {
+          widened = true;
+          page = anywhere;
+        }
+      }
       if (!mounted || generation != _generation) return;
       state = SearchViewState(
         spec: spec,
         rows: page.rows,
         total: page.total,
         clearedUnit: clearedUnit,
+        widened: widened,
         facets: _facetsFor(engine, spec),
-        suggestions: engine.suggestions(spec),
+        suggestions: engine.suggestions(widened ? _unfiltered(spec) : spec),
       );
     } catch (error) {
       if (!mounted) return;
@@ -169,6 +192,7 @@ class RateSearchController extends StateNotifier<SearchViewState> {
   }
 
   void setText(String text) {
+    _typed = true;
     _pending = state.spec.copyWith(text: text);
     state = SearchViewState(
       spec: _pending!,
@@ -182,6 +206,7 @@ class RateSearchController extends StateNotifier<SearchViewState> {
   }
 
   void setTown(String? town) {
+    _typed = false;
     final spec = state.spec.copyWith(
       town: town,
       circle: null,
@@ -193,6 +218,7 @@ class RateSearchController extends StateNotifier<SearchViewState> {
   }
 
   void setCircle(String? circle) {
+    _typed = false;
     _apply(
       state.spec.copyWith(
         circle: circle == null ? null : SearchEngine.circleLabel(circle),
@@ -203,35 +229,42 @@ class RateSearchController extends StateNotifier<SearchViewState> {
     );
   }
 
-  void setClassification(String? value) => _apply(
+  void setClassification(String? value) => _filter(
     state.spec.copyWith(classification: value, location: null, unit: null),
   );
 
   void setLocation(String? value) =>
-      _apply(state.spec.copyWith(location: value, unit: null));
+      _filter(state.spec.copyWith(location: value, unit: null));
 
-  void setUnit(Unit? unit) => _apply(state.spec.copyWith(unit: unit));
+  void setUnit(Unit? unit) => _filter(state.spec.copyWith(unit: unit));
 
   void setSort(SortMode sort) => _apply(state.spec.copyWith(sort: sort));
 
   void setConversionOnly(bool value) =>
-      _apply(state.spec.copyWith(conversionOnly: value));
+      _filter(state.spec.copyWith(conversionOnly: value));
 
   void setTab(SearchTab tab) {
     _debounce?.cancel();
-    _apply(SearchSpec(tab: tab, town: kTownMunicipal));
+    _filter(SearchSpec(tab: tab, town: _repository.defaultTown));
   }
 
-  void setKeyword(String? value) => _apply(state.spec.copyWith(keyword: value));
+  void setKeyword(String? value) =>
+      _filter(state.spec.copyWith(keyword: value));
 
-  void clearFilters() => _apply(state.spec.clearFilters());
+  void clearFilters() => _filter(state.spec.clearFilters());
+
+  void _filter(SearchSpec spec) {
+    _typed = false;
+    _apply(spec);
+  }
 
   void reset() {
+    _typed = false;
     _debounce?.cancel();
     _apply(
       SearchSpec(
         tab: state.spec.tab,
-        town: kTownMunicipal,
+        town: _repository.defaultTown,
         conversionOnly: state.spec.tab == SearchTab.conversion,
       ),
     );
@@ -256,11 +289,23 @@ class RateSearchController extends StateNotifier<SearchViewState> {
     _run();
   }
 
+  /// Every row behind the current results, not only the pages loaded so far.
+  List<RateRecord> allMatches() {
+    if (state.loading) commit();
+    return _engine
+        .search(
+          state.widened ? _unfiltered(state.spec) : state.spec,
+          offset: 0,
+          limit: state.total,
+        )
+        .rows;
+  }
+
   void loadMore() {
     if (!state.hasMore || state.loading) return;
     final engine = _engine;
     final page = engine.search(
-      state.spec,
+      state.widened ? _unfiltered(state.spec) : state.spec,
       offset: state.rows.length,
       limit: kPageSize,
     );
@@ -270,6 +315,7 @@ class RateSearchController extends StateNotifier<SearchViewState> {
       total: page.total,
       facets: state.facets,
       suggestions: state.suggestions,
+      widened: state.widened,
     );
   }
 
@@ -310,15 +356,81 @@ class RateSearchController extends StateNotifier<SearchViewState> {
 
 final rateSearchControllerProvider = StateNotifierProvider.autoDispose
     .family<RateSearchController, SearchViewState, SearchTab>((ref, tab) {
+      final rates = ref.watch(ratesProvider);
       return RateSearchController(
-        ref.watch(ratesProvider),
+        rates,
         initial: SearchSpec(
           tab: tab,
-          town: kTownMunicipal,
+          town: rates.defaultTown,
           conversionOnly: tab == SearchTab.conversion,
         ),
       );
     });
+
+/// Searches the user acted on, counted so the frequent ones can be offered
+/// again. Kept only in the local settings table.
+class SearchHistoryController extends StateNotifier<Map<String, int>> {
+  SearchHistoryController(this._repository) : super(const {}) {
+    _ready = _load();
+  }
+
+  static const _key = 'search_history';
+  static const _limit = 50;
+
+  final RateRepository _repository;
+  late final Future<void> _ready;
+
+  Future<void> _load() async {
+    final stored = await _repository.setting(_key);
+    if (stored == null || !mounted) return;
+    state = Map<String, int>.from(jsonDecode(stored) as Map);
+  }
+
+  Future<void> record(String text) async {
+    final value = text.trim();
+    if (value.length < 2) return;
+    await _ready;
+    if (!mounted) return;
+    // Insertion order is recency: the latest search moves to the end.
+    final next = {...state};
+    var count = 1;
+    for (final key in state.keys) {
+      if (key.toLowerCase() == value.toLowerCase()) {
+        count += next.remove(key)!;
+      }
+    }
+    while (next.length >= _limit) {
+      final least = next.values.reduce((a, b) => a < b ? a : b);
+      next.remove(next.keys.firstWhere((key) => next[key] == least));
+    }
+    next[value] = count;
+    state = next;
+    await _repository.setSetting(_key, jsonEncode(next));
+  }
+
+  /// Most frequent first, then most recent.
+  List<String> matching(String typed, {required int limit}) {
+    final wanted = typed.trim().toLowerCase();
+    final keys = state.keys.toList();
+    final recency = {for (var i = 0; i < keys.length; i++) keys[i]: i};
+    keys.sort((a, b) {
+      final byCount = state[b]!.compareTo(state[a]!);
+      return byCount != 0 ? byCount : recency[b]!.compareTo(recency[a]!);
+    });
+    return keys
+        .where((key) {
+          final lower = key.toLowerCase();
+          return lower != wanted && lower.contains(wanted);
+        })
+        .take(limit)
+        .toList(growable: false);
+  }
+}
+
+final searchHistoryProvider =
+    StateNotifierProvider<SearchHistoryController, Map<String, int>>(
+      (ref) => SearchHistoryController(ref.watch(ratesProvider)),
+    );
 
 /// Theme selection is persisted in the settings table.
 class ThemeController extends StateNotifier<ThemeMode> {

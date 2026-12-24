@@ -199,6 +199,47 @@ void main() {
       expect(alias.total, greaterThan(0));
     });
 
+    test('partial and misspelt words still find the row', () {
+      final engine = SearchEngine([
+        row(serial: 1, area: 'Bajwa road dono itraf'),
+        row(serial: 2, area: 'Orchard Colony', classification: 'Residential'),
+      ]);
+      List<int> find(String text) => engine
+          .search(SearchSpec(text: text), offset: 0, limit: 30)
+          .rows
+          .map((row) => row.serial)
+          .toList();
+
+      for (final text in ['ba', 'baj', 'bajwaa', 'bjawa', 'both sides']) {
+        expect(find(text), [1], reason: text);
+      }
+      expect(find('residencial'), [2]);
+      expect(find('orchad colny'), [2]);
+      expect(find('xyzzyq'), isEmpty);
+      expect(
+        engine
+            .search(
+              const SearchSpec(keyword: 'Both sides'),
+              offset: 0,
+              limit: 30,
+            )
+            .rows
+            .single
+            .serial,
+        1,
+      );
+    });
+
+    test('spellings of one revenue circle share a label', () {
+      for (final value in [
+        'Chak No. 12/Gijiani',
+        'Chak No .12 Gijyani',
+        'Chak No. 12 Gajyani',
+      ]) {
+        expect(SearchEngine.circleLabel(value), 'Chak No. 12 Gijyani');
+      }
+    });
+
     test('rate sort is numeric across units without conversion', () {
       final result = engine.search(
         const SearchSpec(
@@ -246,7 +287,7 @@ void main() {
       final facets = engine.facets(
         const SearchSpec(town: 'Town Committee Dahranwala'),
       );
-      expect(facets.circles, ['Chak No. 17 Gajyani']);
+      expect(facets.circles, ['Chak No. 17 Gijyani']);
       expect(facets.classifications, ['Residential']);
       expect(facets.units, [Unit.marla]);
     });

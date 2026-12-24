@@ -57,7 +57,7 @@ class _PdfTextSearchPageState extends ConsumerState<PdfTextSearchPage> {
                 controller: _query,
                 onChanged: _search,
                 decoration: const InputDecoration(
-                  hintText: 'Search the full Gazette text (all 253 pages)',
+                  hintText: 'Search the active Gazette text',
                   prefixIcon: Icon(Icons.find_in_page_outlined),
                 ),
               ),
@@ -165,9 +165,7 @@ class _PdfTextSearchPageState extends ConsumerState<PdfTextSearchPage> {
   Widget _hints(ThemeData theme) {
     final examples = [
       'conversion fee',
-      'Chak No. 13 Gijyani',
-      '359,375',
-      'Municipal Committee Chishtian',
+      ...ref.watch(ratesProvider).towns.take(3),
     ];
     return ListView(
       padding: const EdgeInsets.all(24),
@@ -178,8 +176,7 @@ class _PdfTextSearchPageState extends ConsumerState<PdfTextSearchPage> {
         ),
         const SizedBox(height: 6),
         Text(
-          'This searches the extracted text of every page, including rows that are '
-          'not part of the 2,334 rate rows. It never changes the source of a rate.',
+          'Search the extracted text of every page in the active Gazette.',
           style: theme.textTheme.bodyMedium,
         ),
         const SizedBox(height: 16),

@@ -40,5 +40,3 @@ flutter:
   uses-material-design: true
   assets:
     - assets/DC Smart Municipal Billing Icon.png
-    - assets/gazette/
-    - assets/gazette/pages/

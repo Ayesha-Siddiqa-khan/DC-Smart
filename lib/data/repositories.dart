@@ -52,20 +52,44 @@ class RateRepository {
   List<RateRecord> get all => _rows;
   GazetteDocument? get activeDocument => _active;
 
-  Future<void> load() async {
-    final activeId = await setting('active_document_id');
-    final documents = await _db.select(_db.gazetteDocuments).get();
+  String? _defaultTown;
+  String? get defaultTown => _defaultTown;
+  Map<String, String> gazettes = const {};
+  List<String> towns = const [];
+
+  Future<void> saveDefaultTown(String? town) async {
+    if (town != null && !towns.contains(town)) {
+      throw ArgumentError('Choose a town in the active Gazette.');
+    }
+    await setSetting('default_town:${_active!.id}', town ?? '');
+    _defaultTown = town;
+  }
+
+  Future<void> load({String? documentId}) async {
+    final activeId = documentId ?? await setting('active_document_id');
+    final documents = await (_db.select(
+      _db.gazetteDocuments,
+    )..where((d) => d.state.equals('approved'))).get();
+    gazettes = {
+      for (final d in documents)
+        d.id: '${d.tehsil} · ${d.financialYear} · ${d.filename}',
+    };
+    if (documentId != null && !gazettes.containsKey(documentId)) {
+      throw ArgumentError('Choose an approved Gazette.');
+    }
     if (documents.isEmpty) {
       _rows = const [];
       _engine = SearchEngine(const []);
       _active = null;
+      towns = const [];
+      _defaultTown = null;
       return;
     }
     final selected = documents.firstWhere(
       (document) => document.id == activeId,
       orElse: () => documents.first,
     );
-    _active = GazetteDocument(
+    final active = GazetteDocument(
       id: selected.id,
       sha256: selected.sha256,
       filename: selected.filename,
@@ -90,8 +114,36 @@ class RateRepository {
               ..where((table) => table.documentId.equals(selected.id))
               ..orderBy([(table) => OrderingTerm.asc(table.serial)]))
             .get();
+    final saved = await setting('default_town:${selected.id}');
+    if (documentId != null) await setSetting('active_document_id', selected.id);
+    _active = active;
     _rows = rows.map(rateFromRow).toList(growable: false);
-    _engine = SearchEngine(_rows);
+    towns = _rows.map((r) => r.town).where((t) => t.isNotEmpty).toSet().toList()
+      ..sort();
+    _defaultTown = towns.contains(saved) ? saved : null;
+    _engine = SearchEngine(_rows)..prepare();
+  }
+
+  /// Removes every Gazette and the saved and recent rates that point into them.
+  /// Billing history holds its own snapshots, so it is kept unless asked for.
+  Future<void> clearData({bool includeBills = false}) async {
+    await _db.transaction(() async {
+      await _db.delete(_db.rates).go();
+      await _db.delete(_db.pages).go();
+      await _db.delete(_db.importIssues).go();
+      await _db.delete(_db.gazetteDocuments).go();
+      await _db.delete(_db.favourites).go();
+      await _db.delete(_db.recents).go();
+      if (includeBills) await _db.delete(_db.bills).go();
+      await (_db.delete(_db.settings)..where(
+            (s) =>
+                s.key.equals('active_document_id') |
+                s.key.equals('search_history') |
+                s.key.like('default_town:%'),
+          ))
+          .go();
+    });
+    await load();
   }
 
   Future<String?> setting(String key) async {
